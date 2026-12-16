@@ -1,5 +1,10 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../lugares/data/lugares_repository.dart';
 import '../../tickets/data/consulta_repository.dart';
 import '../data/packages_repository.dart';
@@ -170,7 +175,7 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
       _error = null;
     });
     try {
-      await _packagesRepo.createPackage(
+      final created = await _packagesRepo.createPackage(
         lugarOrigenId: _origenId!,
         lugarDestinoId: _destinoId!,
         remitenteDocumento: _remitenteDocCtrl.text.trim().isEmpty ? null : _remitenteDocCtrl.text.trim(),
@@ -185,6 +190,8 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
         precio: double.parse(_precioCtrl.text.trim()),
         estadoPago: _estadoPago,
       );
+      if (!mounted) return;
+      await _mostrarResultado(created);
       if (mounted) Navigator.of(context).pop(true);
     } on DioException catch (e) {
       final data = e.response?.data;
@@ -202,6 +209,65 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
       setState(() => _error = 'No se pudo registrar la encomienda. Verifica tu conexión.');
     } finally {
       if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  String _nombreLugar(int? id) {
+    if (id == null) return '';
+    for (final l in _lugares) {
+      if (l['id'] == id) return l['nombre']?.toString() ?? '';
+    }
+    return '';
+  }
+
+  Future<void> _mostrarResultado(Map<String, dynamic> pkg) async {
+    final packageId = pkg['id'] as int;
+    final codigo = pkg['codigo']?.toString() ?? pkg['numero_completo']?.toString() ?? '#$packageId';
+    final origen = pkg['origen_tramo']?.toString() ?? _nombreLugar(_origenId);
+    final destino = pkg['destino_tramo']?.toString() ?? _nombreLugar(_destinoId);
+    final precio = (num.tryParse(pkg['precio']?.toString() ?? '') ?? double.tryParse(_precioCtrl.text.trim()) ?? 0).toDouble();
+    final bultos = (pkg['cantidad_bultos'] as num?)?.toInt() ?? int.tryParse(_bultosCtrl.text.trim()) ?? 1;
+    final estadoPago = pkg['estado_pago']?.toString() ?? _estadoPago;
+    final telDest = _destinatarioTelCtrl.text.trim();
+    final telRem = _remitenteTelCtrl.text.trim();
+    final telefono = telDest.isNotEmpty ? telDest : (telRem.isNotEmpty ? telRem : null);
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: true,
+      builder: (_) => _ResultadoEncomienda(
+        codigo: codigo,
+        origen: origen,
+        destino: destino,
+        remitente: _remitenteNombreCtrl.text.trim().isEmpty ? null : _remitenteNombreCtrl.text.trim(),
+        destinatario: _destinatarioNombreCtrl.text.trim().isEmpty ? null : _destinatarioNombreCtrl.text.trim(),
+        cantidadBultos: bultos,
+        precio: precio,
+        estadoPago: estadoPago,
+        telefono: telefono,
+        onCompartir: () => _shareComprobante(packageId, codigo: codigo),
+      ),
+    );
+  }
+
+  Future<void> _shareComprobante(int packageId, {String? codigo}) async {
+    try {
+      final bytes = await _packagesRepo.downloadPdf(packageId);
+      final tempDir = await getTemporaryDirectory();
+      final sufijo = (codigo ?? '$packageId').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+      final file = File('${tempDir.path}/encomienda_$sufijo.pdf');
+      await file.writeAsBytes(bytes);
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text: 'Guía de Encomienda${codigo != null ? ' $codigo' : ''} - Transportes Shinhua',
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo generar el comprobante PDF.')),
+        );
+      }
     }
   }
 
@@ -331,6 +397,175 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _ResultadoEncomienda extends StatefulWidget {
+  const _ResultadoEncomienda({
+    required this.codigo,
+    required this.origen,
+    required this.destino,
+    required this.remitente,
+    required this.destinatario,
+    required this.cantidadBultos,
+    required this.precio,
+    required this.estadoPago,
+    required this.telefono,
+    required this.onCompartir,
+  });
+
+  final String codigo;
+  final String origen;
+  final String destino;
+  final String? remitente;
+  final String? destinatario;
+  final int cantidadBultos;
+  final double precio;
+  final String estadoPago;
+  final String? telefono;
+  final Future<void> Function() onCompartir;
+
+  @override
+  State<_ResultadoEncomienda> createState() => _ResultadoEncomiendaState();
+}
+
+class _ResultadoEncomiendaState extends State<_ResultadoEncomienda> {
+  bool _chatAbierto = false;
+  bool _compartiendo = false;
+
+  Future<void> _abrirChat() async {
+    var numero = widget.telefono!.replaceAll(RegExp(r'[^0-9]'), '');
+    if (numero.length == 9) numero = '51$numero';
+    final uri = Uri.parse('https://wa.me/$numero');
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (mounted) setState(() => _chatAbierto = true);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo abrir WhatsApp.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _compartir() async {
+    setState(() => _compartiendo = true);
+    try {
+      await widget.onCompartir();
+    } finally {
+      if (mounted) setState(() => _compartiendo = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tieneTelefono = widget.telefono != null;
+    final pagado = widget.estadoPago == 'pagado';
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.check_circle_rounded, color: Colors.green.shade600, size: 28),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Encomienda registrada correctamente',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF4F7FA),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF1B3A5C).withValues(alpha: 0.25)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'ENCOMIENDA ${widget.codigo}',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: pagado ? Colors.green.shade100 : Colors.orange.shade100,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          pagado ? 'PAGADO' : 'POR COBRAR',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: pagado ? Colors.green.shade800 : Colors.orange.shade900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text('${widget.origen} → ${widget.destino}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  if (widget.remitente != null) ...[
+                    const SizedBox(height: 4),
+                    Text('Remitente: ${widget.remitente}', style: const TextStyle(fontSize: 13)),
+                  ],
+                  if (widget.destinatario != null) ...[
+                    const SizedBox(height: 2),
+                    Text('Destinatario: ${widget.destinatario}', style: const TextStyle(fontSize: 13)),
+                  ],
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('${widget.cantidadBultos} bulto(s)', style: const TextStyle(fontSize: 13)),
+                      Text(
+                        'S/ ${widget.precio.toStringAsFixed(2)}',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (tieneTelefono) ...[
+              OutlinedButton.icon(
+                onPressed: _abrirChat,
+                icon: Icon(_chatAbierto ? Icons.check_rounded : Icons.chat_rounded),
+                label: Text(_chatAbierto ? 'Chat abierto · Paso 2: Compartir PDF' : 'Paso 1: Abrir chat WhatsApp (${widget.telefono})'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            FilledButton.icon(
+              onPressed: _compartiendo ? null : _compartir,
+              icon: _compartiendo
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.picture_as_pdf_rounded),
+              label: Text(tieneTelefono ? 'Paso 2: Compartir PDF' : 'Descargar / Compartir PDF'),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cerrar'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

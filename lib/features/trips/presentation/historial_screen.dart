@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -63,8 +64,18 @@ class _TicketsTabState extends State<_TicketsTab> {
     });
     try {
       final tickets = widget.allData ? await _repo.getAll() : await _repo.getMine();
+      if (!mounted) return;
       setState(() => _tickets = tickets);
+    } on DioException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = TicketsRepository.extractError(
+          e,
+          fallback: 'No se pudo cargar el historial de pasajes.',
+        );
+      });
     } catch (_) {
+      if (!mounted) return;
       setState(() => _error = 'No se pudo cargar el historial de pasajes.');
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -72,44 +83,29 @@ class _TicketsTabState extends State<_TicketsTab> {
   }
 
   Future<void> _anular(Map<String, dynamic> ticket) async {
-    final motivoCtrl = TextEditingController();
-    final confirmado = await showDialog<bool>(
+    final result = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Anular pasaje'),
-        content: TextField(
-          controller: motivoCtrl,
-          decoration: const InputDecoration(labelText: 'Motivo de anulación', border: OutlineInputBorder()),
-          autofocus: true,
+      barrierDismissible: false,
+      builder: (_) => _AnularTicketDialog(repo: _repo, ticket: ticket),
+    );
+
+    if (result == null || !mounted) return;
+
+    final serverMsg = result['message']?.toString().trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          (serverMsg != null && serverMsg.isNotEmpty)
+              ? serverMsg
+              : 'Comprobante anulado correctamente.',
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancelar')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Anular'),
-          ),
-        ],
       ),
     );
-    if (confirmado != true) return;
-    if (motivoCtrl.text.trim().length < 3) return;
-
-    try {
-      await _repo.anular(ticket['id'] as int, motivoCtrl.text.trim());
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pasaje anulado.')));
-      }
-      _load();
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No se pudo anular.')));
-      }
-    }
+    _load();
   }
 
   Future<void> _compartirPdf(Map<String, dynamic> ticket) async {
-    final id = ticket['id'] as int;
+    final id = (ticket['id'] as num).toInt();
     final tipo = ticket['tipo_documento']?.toString() ?? 'TICKET_INTERNO';
     final numero = ticket['numero_completo']?.toString();
     try {
@@ -133,6 +129,19 @@ class _TicketsTabState extends State<_TicketsTab> {
         [XFile(file.path)],
         text: '$etiqueta${numero != null && numero != 'TICKET' ? ' $numero' : ''} - Transportes Shinhua',
       );
+    } on DioException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              TicketsRepository.extractError(
+                e,
+                fallback: 'No se pudo descargar el comprobante.',
+              ),
+            ),
+          ),
+        );
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -142,16 +151,35 @@ class _TicketsTabState extends State<_TicketsTab> {
     }
   }
 
+  (Color, String)? _sunatBadge(String? estadoSunat) {
+    final normalized = estadoSunat?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty) return null;
+    return switch (normalized) {
+      'aceptado' => (Colors.green.shade700, 'SUNAT OK'),
+      'pendiente' => (Colors.amber.shade800, 'SUNAT PEND.'),
+      'rechazado' => (Colors.red.shade700, 'SUNAT RECH.'),
+      'baja_enviada' || 'baja_pendiente' => (Colors.orange.shade800, 'BAJA ENVIADA'),
+      'baja_aceptada' => (Colors.red.shade700, 'BAJA SUNAT OK'),
+      'baja_rechazada' => (Colors.red.shade900, 'BAJA RECHAZADA'),
+      'nc_emitida' || 'nota_credito' => (Colors.deepPurple.shade700, 'NOTA CRÉDITO'),
+      'anulado_local' => (Colors.grey.shade700, 'ANUL. LOCAL'),
+      _ => null,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
       return Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(_error!),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: _load, child: const Text('Reintentar')),
-        ]),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(_error!, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: _load, child: const Text('Reintentar')),
+          ]),
+        ),
       );
     }
     if (_tickets.isEmpty) return const Center(child: Text('Sin pasajes registrados.'));
@@ -171,7 +199,12 @@ class _TicketsTabState extends State<_TicketsTab> {
             'BOLETA' => (Colors.teal.shade700, 'BOLETA'),
             _ => (Colors.grey.shade700, 'TICKET'),
           };
-          final tieneNumero = numeroCompleto != null && numeroCompleto.isNotEmpty && numeroCompleto != 'TICKET';
+          final tieneNumero =
+              numeroCompleto != null && numeroCompleto.isNotEmpty && numeroCompleto != 'TICKET';
+          final sunatBadge = _sunatBadge(t['estado_sunat']?.toString());
+          final motivoAnulacion = t['motivo_anulacion']?.toString().trim();
+          final docBaja = t['nota_credito_numero']?.toString().trim() ??
+              t['documento_baja']?.toString().trim();
 
           return Card(
             child: Padding(
@@ -180,36 +213,72 @@ class _TicketsTabState extends State<_TicketsTab> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: badgeColor.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          tieneNumero ? '$badgeLabel · $numeroCompleto' : badgeLabel,
-                          style: TextStyle(color: badgeColor, fontSize: 11, fontWeight: FontWeight.bold),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: badgeColor.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                tieneNumero ? '$badgeLabel · $numeroCompleto' : badgeLabel,
+                                style: TextStyle(
+                                  color: badgeColor,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            if (isAnulado)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: Colors.red.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'ANULADO',
+                                  style: TextStyle(
+                                    color: Colors.red.shade700,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            if (sunatBadge != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: sunatBadge.$1.withValues(alpha: 0.10),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  sunatBadge.$2,
+                                  style: TextStyle(
+                                    color: sunatBadge.$1,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                      if (isAnulado) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.red.shade50,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            'ANULADO',
-                            style: TextStyle(color: Colors.red.shade700, fontSize: 10, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ],
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       Text(
                         'S/ ${_num(t['precio'])}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                          color: isAnulado ? Colors.red.shade700 : null,
+                          decoration: isAnulado ? TextDecoration.lineThrough : null,
+                        ),
                       ),
                     ],
                   ),
@@ -222,11 +291,15 @@ class _TicketsTabState extends State<_TicketsTab> {
                           children: [
                             Text(
                               t['nombre_pasajero']?.toString() ?? 'Clientes varios',
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14,
+                                decoration: isAnulado ? TextDecoration.lineThrough : null,
+                              ),
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '${t['origen_tramo']} → ${t['destino_tramo']}',
+                              '${t['origen_tramo'] ?? '—'} → ${t['destino_tramo'] ?? '—'}',
                               style: TextStyle(fontSize: 12.5, color: Colors.grey.shade700),
                             ),
                           ],
@@ -239,12 +312,44 @@ class _TicketsTabState extends State<_TicketsTab> {
                       ),
                       if (!isAnulado)
                         IconButton(
-                          tooltip: 'Anular',
+                          tooltip: 'Anular comprobante',
                           icon: const Icon(Icons.cancel_outlined, color: Colors.red, size: 20),
                           onPressed: () => _anular(t),
                         ),
                     ],
                   ),
+                  if (isAnulado &&
+                      ((motivoAnulacion != null && motivoAnulacion.isNotEmpty) ||
+                          (docBaja != null && docBaja.isNotEmpty))) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (motivoAnulacion != null && motivoAnulacion.isNotEmpty)
+                            Text(
+                              'Motivo: $motivoAnulacion',
+                              style: TextStyle(fontSize: 11.5, color: Colors.red.shade900),
+                            ),
+                          if (docBaja != null && docBaja.isNotEmpty)
+                            Text(
+                              'Doc. anulación: $docBaja',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.red.shade800,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -255,6 +360,206 @@ class _TicketsTabState extends State<_TicketsTab> {
   }
 
   String _num(dynamic v) => (num.tryParse(v.toString()) ?? 0).toStringAsFixed(2);
+}
+
+class _AnularTicketDialog extends StatefulWidget {
+  const _AnularTicketDialog({
+    required this.repo,
+    required this.ticket,
+  });
+
+  final TicketsRepository repo;
+  final Map<String, dynamic> ticket;
+
+  @override
+  State<_AnularTicketDialog> createState() => _AnularTicketDialogState();
+}
+
+class _AnularTicketDialogState extends State<_AnularTicketDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _motivoCtrl = TextEditingController();
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _motivoCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() => _error = null);
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() => _submitting = true);
+    try {
+      final id = (widget.ticket['id'] as num).toInt();
+      final res = await widget.repo.anular(id, _motivoCtrl.text.trim());
+      if (!mounted) return;
+      Navigator.of(context).pop(res);
+    } on DioException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = TicketsRepository.extractError(
+          e,
+          fallback: 'No se pudo anular el comprobante.',
+        );
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Ocurrió un error inesperado al anular el comprobante.');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.ticket;
+    final tipoDoc = t['tipo_documento']?.toString() ?? 'TICKET_INTERNO';
+    final esCpeSunat = tipoDoc == 'BOLETA' || tipoDoc == 'FACTURA';
+    final numero = t['numero_completo']?.toString();
+    final tieneNumero = numero != null && numero.isNotEmpty && numero != 'TICKET';
+    final pasajero = t['nombre_pasajero']?.toString() ?? 'Clientes varios';
+    final monto = (num.tryParse(t['precio'].toString()) ?? 0).toStringAsFixed(2);
+
+    return PopScope(
+      canPop: !_submitting,
+      child: AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.cancel_outlined, color: Colors.red.shade700),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                esCpeSunat ? 'Anular comprobante' : 'Anular pasaje',
+                style: const TextStyle(fontSize: 18),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        tieneNumero ? '$tipoDoc · $numero' : tipoDoc.replaceAll('_', ' '),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$pasajero · S/ $monto',
+                        style: TextStyle(fontSize: 12.5, color: Colors.grey.shade700),
+                      ),
+                    ],
+                  ),
+                ),
+                if (esCpeSunat) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.amber.shade300),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.warning_amber_rounded, size: 18, color: Colors.amber.shade900),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Comprobante electrónico SUNAT: se comunicará la baja o Nota de Crédito correspondiente. Esta acción no se puede deshacer.',
+                            style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _motivoCtrl,
+                  autofocus: true,
+                  enabled: !_submitting,
+                  maxLines: 2,
+                  maxLength: 255,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Motivo de anulación',
+                    hintText: 'Ej. Error en datos del pasajero',
+                    border: OutlineInputBorder(),
+                    counterText: '',
+                  ),
+                  validator: (val) {
+                    final v = val?.trim() ?? '';
+                    if (v.length < 5) {
+                      return 'Ingresa un motivo claro (mínimo 5 caracteres).';
+                    }
+                    return null;
+                  },
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.error_outline_rounded, size: 18, color: Colors.red.shade700),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _error!,
+                            style: TextStyle(fontSize: 12.5, color: Colors.red.shade900),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: _submitting ? null : _submit,
+            child: _submitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Text('Confirmar anulación'),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _PackagesTab extends StatefulWidget {
@@ -284,8 +589,18 @@ class _PackagesTabState extends State<_PackagesTab> {
     });
     try {
       final packages = widget.allData ? await _repo.getAll() : await _repo.getMine();
+      if (!mounted) return;
       setState(() => _packages = packages);
+    } on DioException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = PackagesRepository.extractError(
+          e,
+          fallback: 'No se pudo cargar el historial de encomiendas.',
+        );
+      });
     } catch (_) {
+      if (!mounted) return;
       setState(() => _error = 'No se pudo cargar el historial de encomiendas.');
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -294,22 +609,52 @@ class _PackagesTabState extends State<_PackagesTab> {
 
   Future<void> _entregar(Map<String, dynamic> pkg) async {
     try {
-      await _repo.deliver(pkg['id'] as int);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Marcada como entregada.')));
+      final res = await _repo.deliver((pkg['id'] as num).toInt());
+      if (!mounted) return;
+      final msg = res['message']?.toString().trim();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            (msg != null && msg.isNotEmpty) ? msg : 'Encomienda marcada como entregada.',
+          ),
+        ),
+      );
       _load();
+    } on DioException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            PackagesRepository.extractError(e, fallback: 'No se pudo actualizar la encomienda.'),
+          ),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No se pudo actualizar.')));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No se pudo actualizar la encomienda.')),
+      );
     }
   }
 
   Future<void> _anular(Map<String, dynamic> pkg) async {
-    try {
-      await _repo.anular(pkg['id'] as int);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Encomienda anulada.')));
-      _load();
-    } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No se pudo anular.')));
-    }
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _AnularPackageDialog(repo: _repo, pkg: pkg),
+    );
+    if (result == null || !mounted) return;
+
+    final msg = result['message']?.toString().trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          (msg != null && msg.isNotEmpty) ? msg : 'Encomienda anulada correctamente.',
+        ),
+      ),
+    );
+    _load();
   }
 
   @override
@@ -317,11 +662,14 @@ class _PackagesTabState extends State<_PackagesTab> {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
       return Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(_error!),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: _load, child: const Text('Reintentar')),
-        ]),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(_error!, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: _load, child: const Text('Reintentar')),
+          ]),
+        ),
       );
     }
     if (_packages.isEmpty) return const Center(child: Text('Sin encomiendas registradas.'));
@@ -348,15 +696,29 @@ class _PackagesTabState extends State<_PackagesTab> {
                   Row(children: [
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(6)),
-                      child: Text(label, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.bold)),
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        label,
+                        style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
                     ),
                     const Spacer(),
-                    Text('S/ ${(num.tryParse(p['precio'].toString()) ?? 0).toStringAsFixed(2)}',
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    Text(
+                      'S/ ${(num.tryParse(p['precio'].toString()) ?? 0).toStringAsFixed(2)}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        decoration: estado == 'anulado' ? TextDecoration.lineThrough : null,
+                      ),
+                    ),
                   ]),
                   const SizedBox(height: 8),
-                  Text(p['descripcion']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(
+                    p['descripcion']?.toString() ?? '',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   const SizedBox(height: 4),
                   Text('${p['origen'] ?? '—'} → ${p['destino'] ?? '—'}'),
                   Text('De: ${p['remitente_nombre'] ?? '—'} → Para: ${p['destinatario_nombre'] ?? '—'}'),
@@ -385,6 +747,123 @@ class _PackagesTabState extends State<_PackagesTab> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _AnularPackageDialog extends StatefulWidget {
+  const _AnularPackageDialog({
+    required this.repo,
+    required this.pkg,
+  });
+
+  final PackagesRepository repo;
+  final Map<String, dynamic> pkg;
+
+  @override
+  State<_AnularPackageDialog> createState() => _AnularPackageDialogState();
+}
+
+class _AnularPackageDialogState extends State<_AnularPackageDialog> {
+  final _motivoCtrl = TextEditingController();
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _motivoCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final id = (widget.pkg['id'] as num).toInt();
+      final res = await widget.repo.anular(id, motivo: _motivoCtrl.text);
+      if (!mounted) return;
+      Navigator.of(context).pop(res);
+    } on DioException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = PackagesRepository.extractError(
+          e,
+          fallback: 'No se pudo anular la encomienda.',
+        );
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Ocurrió un error inesperado al anular la encomienda.');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final descripcion = widget.pkg['descripcion']?.toString() ?? 'Encomienda';
+
+    return PopScope(
+      canPop: !_submitting,
+      child: AlertDialog(
+        title: const Text('Anular encomienda'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '¿Seguro que deseas anular "$descripcion"? Esta acción no se puede deshacer.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _motivoCtrl,
+                enabled: !_submitting,
+                maxLength: 255,
+                decoration: const InputDecoration(
+                  labelText: 'Motivo (opcional)',
+                  border: OutlineInputBorder(),
+                  counterText: '',
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.red.shade200),
+                  ),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(fontSize: 12.5, color: Colors.red.shade900),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: _submitting ? null : _submit,
+            child: _submitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Text('Anular'),
+          ),
+        ],
       ),
     );
   }

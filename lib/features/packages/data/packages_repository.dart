@@ -44,6 +44,15 @@ class PackagesRepository {
     return Map<String, dynamic>.from(response.data);
   }
 
+  /// Descarga los bytes del comprobante en PDF de una encomienda registrada.
+  Future<List<int>> downloadPdf(int packageId) async {
+    final response = await _dio.get<List<int>>(
+      '/packages/$packageId/pdf',
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return response.data!;
+  }
+
   /// Historial de mis propias encomiendas registradas.
   Future<List<Map<String, dynamic>>> getMine() async {
     final response = await _dio.get('/packages', queryParameters: {'mine': '1'});
@@ -58,11 +67,76 @@ class PackagesRepository {
 
   Future<Map<String, dynamic>> deliver(int packageId) async {
     final response = await _dio.patch('/packages/$packageId/deliver');
-    return Map<String, dynamic>.from(response.data);
+    if (response.data is Map) {
+      return Map<String, dynamic>.from(response.data as Map);
+    }
+    return const {'ok': true};
   }
 
-  Future<Map<String, dynamic>> anular(int packageId) async {
-    final response = await _dio.patch('/packages/$packageId/anular');
-    return Map<String, dynamic>.from(response.data);
+  Future<Map<String, dynamic>> anular(int packageId, {String? motivo}) async {
+    final trimmed = motivo?.trim();
+    final response = await _dio.patch(
+      '/packages/$packageId/anular',
+      data: (trimmed != null && trimmed.isNotEmpty) ? {'motivo': trimmed} : null,
+    );
+    if (response.data is Map) {
+      return Map<String, dynamic>.from(response.data as Map);
+    }
+    return const {'ok': true};
+  }
+
+  /// Extrae el mensaje real devuelto por Laravel (`error`, `errors`, `message`).
+  static String extractError(
+    DioException e, {
+    String fallback = 'No se pudo completar la operación.',
+  }) {
+    final status = e.response?.statusCode;
+    final data = e.response?.data;
+
+    if (data is Map) {
+      final err = data['error']?.toString().trim();
+      if (err != null && err.isNotEmpty) return err;
+
+      if (data['errors'] is Map) {
+        final errors = Map<String, dynamic>.from(data['errors'] as Map);
+        final lines = <String>[];
+        for (final value in errors.values) {
+          if (value is List) {
+            final joined = value
+                .map((v) => v.toString().trim())
+                .where((s) => s.isNotEmpty)
+                .join(', ');
+            if (joined.isNotEmpty) lines.add(joined);
+          } else {
+            final s = value.toString().trim();
+            if (s.isNotEmpty) lines.add(s);
+          }
+        }
+        if (lines.isNotEmpty) return lines.join('\n');
+      }
+
+      final msg = data['message']?.toString().trim();
+      if (msg != null && msg.isNotEmpty) return msg;
+    }
+
+    if (status == 403) {
+      return 'No tienes permiso para realizar esta acción.';
+    }
+    if (status == 401) {
+      return 'Tu sesión ha expirado. Vuelve a iniciar sesión.';
+    }
+    if (status != null) {
+      return '$fallback (HTTP $status)';
+    }
+
+    return switch (e.type) {
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout =>
+        'Tiempo de espera agotado. Intenta nuevamente.',
+      DioExceptionType.connectionError =>
+        'Sin conexión con el servidor. Verifica tu internet.',
+      _ => fallback,
+    };
   }
 }

@@ -30,7 +30,9 @@ La aplicación determina el flujo de inicio según el campo `role` devuelto por 
 - **Jornada y Tracking GPS:** inicio y cierre de jornada por vehículo, envío automático de ubicación cada 30 s en primer plano y visualización del recorrido en vivo sobre **OpenStreetMap** (`flutter_map`).
 
 ### Rol `admin`
-- Acceso al **Panel Administrador** (`/home-admin`).
+- Acceso al **Panel Administrador** (`/home-admin`) con tarjeta de perfil/rol del usuario iniciado y **Dashboard ejecutivo** (`GET /admin/dashboard` con selector de fecha, recaudación y comparativa vs día anterior, alertas SUNAT de CPE pendientes/rechazados, pasajes, encomiendas en tránsito/por cobrar, jornadas activas/flota, desglose por método de pago y comprobantes SUNAT, más actividad reciente).
+- **Flota en vivo:** mapa OpenStreetMap con todas las unidades en jornada activa (`GET /admin/jornadas/activas`) y acceso al recorrido completo de cada vehículo.
+- **Cupos de conductores:** supervisión en tiempo real de límites diarios de comprobantes y montos por conductor (`GET /admin/conductores/resumen`).
 - **Historial global** de pasajes y encomiendas de toda la empresa.
 - **Gestión de lugares:** crear nuevos lugares y activar/desactivar puntos operativos (`/admin/lugares`).
 

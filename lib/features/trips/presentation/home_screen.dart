@@ -31,10 +31,13 @@ class _HomeScreenState extends State<HomeScreen> {
           IconButton(
             tooltip: 'Historial',
             icon: const Icon(Icons.history_rounded),
-            onPressed: () {
-              Navigator.of(context).push(
+            onPressed: () async {
+              await Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const HistorialScreen(allData: false)),
               );
+              if (mounted && CurrentUser.instance.isConductor) {
+                _resumenKey.currentState?.cargarResumen();
+              }
             },
           ),
           PopupMenuButton<String>(
@@ -53,19 +56,28 @@ class _HomeScreenState extends State<HomeScreen> {
               }
             },
             itemBuilder: (ctx) => [
-              if (CurrentUser.instance.name != null)
+              if (CurrentUser.instance.name != null || CurrentUser.instance.displayHandle.isNotEmpty)
                 PopupMenuItem<String>(
                   enabled: false,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        CurrentUser.instance.name!,
+                        CurrentUser.instance.name ?? CurrentUser.instance.displayHandle,
                         style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black87),
                       ),
+                      if (CurrentUser.instance.displayHandle.isNotEmpty)
+                        Text(
+                          CurrentUser.instance.displayHandle,
+                          style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                        ),
                       Text(
-                        CurrentUser.instance.role ?? '',
-                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        CurrentUser.instance.roleLabel,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: colorScheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       const Divider(),
                     ],

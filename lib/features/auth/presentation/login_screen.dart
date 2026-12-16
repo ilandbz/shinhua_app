@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../../../core/auth/biometric_service.dart';
 import '../../../core/auth/current_user.dart';
@@ -17,7 +18,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _emailCtrl = TextEditingController();
+  final _usernameCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _authRepo = AuthRepository();
   bool _loading = false;
@@ -33,6 +34,13 @@ class _LoginScreenState extends State<LoginScreen> {
     _checkDisponibilidadHuella();
   }
 
+  @override
+  void dispose() {
+    _usernameCtrl.dispose();
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _checkDisponibilidadHuella() async {
     final token = await SecureStorage.instance.readToken();
     final activada = await SecureStorage.instance.isBiometricoActivado();
@@ -43,12 +51,24 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    final username = _usernameCtrl.text.trim().toLowerCase();
+    final password = _passCtrl.text;
+
+    if (username.isEmpty) {
+      setState(() => _error = 'Ingresa tu nombre de usuario.');
+      return;
+    }
+    if (password.isEmpty) {
+      setState(() => _error = 'Ingresa tu contraseña.');
+      return;
+    }
+
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final ok = await _authRepo.login(_emailCtrl.text.trim(), _passCtrl.text);
+      final ok = await _authRepo.login(username, password);
       if (!mounted) return;
       if (ok) {
         await _ofrecerActivarHuellaSiCorresponde();
@@ -56,8 +76,30 @@ class _LoginScreenState extends State<LoginScreen> {
       } else {
         setState(() => _error = 'Credenciales incorrectas.');
       }
+    } on DioException catch (e) {
+      if (!mounted) return;
+      final data = e.response?.data;
+      String msg = 'No se pudo conectar. Verifica tu conexión.';
+      if (data is Map) {
+        final err = data['error']?.toString().trim();
+        if (err != null && err.isNotEmpty) {
+          msg = err;
+        } else if (data['errors'] is Map) {
+          final errors = Map<String, dynamic>.from(data['errors'] as Map);
+          final joined = errors.values
+              .map((v) => v is List ? v.join(', ') : v.toString())
+              .where((s) => s.trim().isNotEmpty)
+              .join(' · ');
+          if (joined.isNotEmpty) msg = joined;
+        } else if (data['message'] != null && data['message'].toString().trim().isNotEmpty) {
+          msg = data['message'].toString().trim();
+        }
+      }
+      setState(() => _error = msg);
     } catch (_) {
-      setState(() => _error = 'No se pudo conectar. Verifica tu conexión.');
+      if (mounted) {
+        setState(() => _error = 'No se pudo conectar. Verifica tu conexión.');
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -180,12 +222,15 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Column(
                     children: [
                       TextField(
-                        controller: _emailCtrl,
-                        keyboardType: TextInputType.emailAddress,
+                        controller: _usernameCtrl,
+                        keyboardType: TextInputType.text,
+                        autocorrect: false,
+                        enableSuggestions: false,
                         textInputAction: TextInputAction.next,
                         decoration: InputDecoration(
-                          labelText: 'Correo',
-                          prefixIcon: const Icon(Icons.mail_outline_rounded),
+                          labelText: 'Usuario',
+                          hintText: 'Ej. admin o pedro.conductor',
+                          prefixIcon: const Icon(Icons.person_outline_rounded),
                           filled: true,
                           fillColor: colorScheme.surfaceContainerLowest,
                           border: OutlineInputBorder(

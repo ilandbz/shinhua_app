@@ -35,7 +35,8 @@ class ShinhuaApp extends StatelessWidget {
         '/splash': (_) => const _SplashDecider(),
         '/login': (_) => const LoginScreen(),
         '/home': (_) => const HomeScreen(),
-        '/home-admin': (_) => const HomeAdminScreen(),
+        '/home-admin': (_) =>
+            CurrentUser.instance.isAdmin ? const HomeAdminScreen() : const HomeScreen(),
         '/change-password': (_) => const ChangePasswordScreen(),
       },
     );

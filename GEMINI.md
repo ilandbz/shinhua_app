@@ -16,7 +16,7 @@
   - Cambio de contraseña autenticado (`POST /auth/change-password`) en `ChangePasswordScreen`.
   - Autenticación biométrica (`local_auth` con `biometricOnly: true`, `stickyAuth: true`): oferta post-login, ingreso con huella/rostro y pantalla de bloqueo automático (`AppLockScreen` vía `_AppLockObserver` en `MaterialApp.builder`) al volver de segundo plano (`paused` → `resumed`).
 - **Diferenciación por rol (`CurrentUser`):**
-  - `admin` → `/home-admin` (`HomeAdminScreen`): venta de pasajes, registro de encomiendas, gestión de lugares y vista de historial completo de toda la empresa (`allData: true`).
+  - `admin` → `/home-admin` (`HomeAdminScreen`): cabecera con perfil del usuario autenticado + rol (`CurrentUser.instance.roleLabel`), **Dashboard Ejecutivo del Día** conectado a `GET /admin/dashboard` (con selector de fecha `?fecha=YYYY-MM-DD`, recaudación + comparativa vs ayer, alertas SUNAT de CPE pendientes/rechazados, encomiendas en tránsito/por cobrar, jornadas activas/flota, desglose por método de pago y comprobantes SUNAT, últimos pasajes emitidos), pantalla **Flota en vivo** (`AdminFlotaVivaScreen`, mapa OSM con `GET /admin/jornadas/activas`), pantalla **Cupos de conductores** (`AdminConductoresResumenScreen` con `GET /admin/conductores/resumen`), accesos rápidos a venta de pasajes, registro de encomiendas, gestión de lugares e historial completo de toda la empresa (`allData: true`).
   - `conductor` → `/home` (`HomeScreen`): tarjeta de **Cupo Diario del Conductor** (`ResumenConductorCard`), tarjeta de **Jornada + GPS** (`JornadaCard`), venta de pasajes (con recarga automática del cupo al volver), registro de encomiendas e historial propio (`allData: false`).
   - `counter` → `/home` (`HomeScreen`): venta de pasajes, registro de encomiendas e historial propio (sin tarjetas exclusivas de `conductor`).
 - **Venta simplificada de pasajes (`SellTicketScreen`):**
@@ -92,9 +92,13 @@ lib/
 │       └── secure_storage.dart                 ← auth_token + biometrico_activado
 └── features/
     ├── admin/
-    │   └── data/
-    │       ├── routes_management_repository.dart  ← CRUD admin de rutas y tarifas
-    │       └── ubigeo_repository.dart             ← Departamentos, provincias y distritos
+    │   ├── data/
+    │   │   ├── admin_dashboard_repository.dart    ← GET /admin/dashboard, /admin/jornadas/activas, /admin/conductores/resumen
+    │   │   ├── routes_management_repository.dart  ← CRUD admin de rutas y tarifas
+    │   │   └── ubigeo_repository.dart             ← Departamentos, provincias y distritos
+    │   └── presentation/
+    │       ├── admin_conductores_resumen_screen.dart ← Supervisión de cupos diarios de conductores
+    │       └── admin_flota_viva_screen.dart          ← Mapa OSM en vivo de jornadas activas
     ├── auth/
     │   ├── data/auth_repository.dart              ← login, me, change-password, logout
     │   └── presentation/
@@ -189,6 +193,13 @@ Base URL actual: `https://transporte.macrocompany.net.pe/api/v1` · Header autom
 | `PATCH` | `/jornadas/{id}/cerrar` | — | Cierra jornada; detener `GpsTrackingService.instance.stopTracking()`. |
 | `POST` | `/jornadas/{id}/gps` | `{lat, lng, velocidad_kmh?}` | Enviado cada 30 s mientras la app está abierta. |
 | `GET` | `/jornadas/{id}/gps` | — | Historial de puntos `{lat, lng, velocidad_kmh?, registrado_en}` para `flutter_map`. |
+
+### Panel Administrador y Monitoreo (Solo `admin` — `403` otros roles)
+| Método | Endpoint | Payload / Query | Respuesta / Notas |
+|---|---|---|---|
+| `GET` | `/admin/dashboard` | `?fecha=YYYY-MM-DD` (opcional, default hoy `America/Lima`) | `{fecha, resumen_hoy, comparativa_ayer, operacion, por_metodo_pago, por_tipo_documento, sunat_pendientes, ultimos_pasajes}`. |
+| `GET` | `/admin/jornadas/activas` | — | Lista de jornadas con `estado = 'activa'`, conductor, vehículo y `ultima_posicion` (`lat`, `lng`, `velocidad_kmh`, `registrado_en`). |
+| `GET` | `/admin/conductores/resumen` | — | Lista con el estado del cupo diario por conductor (`conductor_id`, `nombre`, `tickets_emitidos`, `tickets_restantes`, `limite_tickets`, `monto_acumulado`, `monto_disponible`, `limite_monto`, `puede_vender`). |
 
 ### Catálogos, Viajes (Manifiestos), Admin Rutas y Ubigeo
 | Método | Endpoint | Notas |
