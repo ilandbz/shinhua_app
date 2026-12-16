@@ -777,6 +777,14 @@ class _AnularPackageDialogState extends State<_AnularPackageDialog> {
   }
 
   Future<void> _submit() async {
+    final tipoDoc = widget.pkg['tipo_documento']?.toString() ?? 'TICKET_INTERNO';
+    final esCpeSunat = tipoDoc == 'BOLETA' || tipoDoc == 'FACTURA';
+    final motivo = _motivoCtrl.text.trim();
+    if (esCpeSunat && motivo.length < 3) {
+      setState(() => _error = 'Ingresa un motivo de al menos 3 caracteres para anular el comprobante SUNAT.');
+      return;
+    }
+
     setState(() {
       _submitting = true;
       _error = null;
@@ -805,6 +813,8 @@ class _AnularPackageDialogState extends State<_AnularPackageDialog> {
   @override
   Widget build(BuildContext context) {
     final descripcion = widget.pkg['descripcion']?.toString() ?? 'Encomienda';
+    final tipoDoc = widget.pkg['tipo_documento']?.toString() ?? 'TICKET_INTERNO';
+    final esCpeSunat = tipoDoc == 'BOLETA' || tipoDoc == 'FACTURA';
 
     return PopScope(
       canPop: !_submitting,
@@ -823,9 +833,11 @@ class _AnularPackageDialogState extends State<_AnularPackageDialog> {
                 controller: _motivoCtrl,
                 enabled: !_submitting,
                 maxLength: 255,
-                decoration: const InputDecoration(
-                  labelText: 'Motivo (opcional)',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: esCpeSunat
+                      ? 'Motivo de anulación (obligatorio, mín. 3 caracteres)'
+                      : 'Motivo (opcional)',
+                  border: const OutlineInputBorder(),
                   counterText: '',
                 ),
               ),

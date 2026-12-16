@@ -23,6 +23,8 @@ class PackagesRepository {
     required int cantidadBultos,
     required double precio,
     required String estadoPago, // pagado|por_cobrar
+    String tipoDocumento = 'TICKET_INTERNO', // TICKET_INTERNO|BOLETA|FACTURA
+    DateTime? emitidoEn,
   }) async {
     final response = await _dio.post('/packages', data: {
       'uuid_local': _uuid.v4(),
@@ -39,7 +41,8 @@ class PackagesRepository {
       'cantidad_bultos': cantidadBultos,
       'precio': precio,
       'estado_pago': estadoPago,
-      'emitido_en': DateTime.now().toIso8601String(),
+      'tipo_documento': tipoDocumento,
+      'emitido_en': (emitidoEn ?? DateTime.now()).toUtc().toIso8601String(),
     });
     return Map<String, dynamic>.from(response.data);
   }

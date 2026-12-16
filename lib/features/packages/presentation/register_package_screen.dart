@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -38,6 +39,8 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
   int? _destinoId;
 
   String _estadoPago = 'por_cobrar';
+  String _tipoDocumento = 'TICKET_INTERNO';
+  DateTime _fechaEmision = DateTime.now();
   bool _submitting = false;
   String? _error;
 
@@ -50,6 +53,34 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
   void initState() {
     super.initState();
     _loadLugares();
+  }
+
+  Future<void> _seleccionarFechaEmision() async {
+    final now = DateTime.now();
+    final todayMidnight = DateTime(now.year, now.month, now.day);
+    final minDateAllowed = todayMidnight.subtract(const Duration(days: 3));
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _fechaEmision.isAfter(now) ? now : _fechaEmision,
+      firstDate: minDateAllowed,
+      lastDate: now,
+      helpText: 'SELECCIONAR FECHA DE EMISIÓN',
+      cancelText: 'CANCELAR',
+      confirmText: 'SELECCIONAR',
+    );
+
+    if (picked != null) {
+      final nuevaFecha = DateTime(
+        picked.year,
+        picked.month,
+        picked.day,
+        _fechaEmision.hour,
+        _fechaEmision.minute,
+        _fechaEmision.second,
+      );
+      setState(() => _fechaEmision = nuevaFecha);
+    }
   }
 
   Future<void> _loadLugares() async {
@@ -170,6 +201,38 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
       return;
     }
 
+    final remDoc = _remitenteDocCtrl.text.trim();
+    final remNombre = _remitenteNombreCtrl.text.trim();
+    if (_tipoDocumento == 'FACTURA') {
+      if (!RegExp(r'^\d{11}$').hasMatch(remDoc)) {
+        setState(() => _error = 'Para Factura, el documento del remitente debe ser un RUC válido de 11 dígitos.');
+        return;
+      }
+      if (remNombre.isEmpty) {
+        setState(() => _error = 'Para Factura, la razón social (nombre del remitente) es obligatoria.');
+        return;
+      }
+    } else if (_tipoDocumento == 'BOLETA' && remDoc.isNotEmpty) {
+      if (!RegExp(r'^\d{8}$').hasMatch(remDoc)) {
+        setState(() => _error = 'Para Boleta, el DNI del remitente debe tener 8 dígitos.');
+        return;
+      }
+    }
+
+    final now = DateTime.now();
+    final todayMidnight = DateTime(now.year, now.month, now.day);
+    final minDateAllowed = todayMidnight.subtract(const Duration(days: 3));
+    final fechaMidnight = DateTime(_fechaEmision.year, _fechaEmision.month, _fechaEmision.day);
+
+    if (fechaMidnight.isBefore(minDateAllowed)) {
+      setState(() => _error = 'SUNAT no permite emitir comprobantes con más de 3 días de retroactividad.');
+      return;
+    }
+    if (fechaMidnight.isAfter(todayMidnight)) {
+      setState(() => _error = 'No se puede emitir un comprobante con fecha futura a la actual.');
+      return;
+    }
+
     setState(() {
       _submitting = true;
       _error = null;
@@ -189,6 +252,8 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
         cantidadBultos: int.parse(_bultosCtrl.text.trim()),
         precio: double.parse(_precioCtrl.text.trim()),
         estadoPago: _estadoPago,
+        tipoDocumento: _tipoDocumento,
+        emitidoEn: _fechaEmision,
       );
       if (!mounted) return;
       await _mostrarResultado(created);
@@ -222,12 +287,21 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
 
   Future<void> _mostrarResultado(Map<String, dynamic> pkg) async {
     final packageId = pkg['id'] as int;
-    final codigo = pkg['codigo']?.toString() ?? pkg['numero_completo']?.toString() ?? '#$packageId';
+    final numeroCompleto = pkg['numero_completo']?.toString();
+    final serie = pkg['serie_cpe']?.toString();
+    final correlativo = pkg['correlativo_cpe']?.toString();
+    final numeroCpe = (numeroCompleto != null && numeroCompleto.isNotEmpty && numeroCompleto != 'TICKET')
+        ? numeroCompleto
+        : (serie != null && serie.isNotEmpty && correlativo != null)
+            ? '$serie-${correlativo.padLeft(8, '0')}'
+            : null;
+    final codigo = numeroCpe ?? pkg['codigo']?.toString() ?? '#$packageId';
     final origen = pkg['origen_tramo']?.toString() ?? _nombreLugar(_origenId);
     final destino = pkg['destino_tramo']?.toString() ?? _nombreLugar(_destinoId);
     final precio = (num.tryParse(pkg['precio']?.toString() ?? '') ?? double.tryParse(_precioCtrl.text.trim()) ?? 0).toDouble();
     final bultos = (pkg['cantidad_bultos'] as num?)?.toInt() ?? int.tryParse(_bultosCtrl.text.trim()) ?? 1;
     final estadoPago = pkg['estado_pago']?.toString() ?? _estadoPago;
+    final tipoDoc = pkg['tipo_documento']?.toString() ?? _tipoDocumento;
     final telDest = _destinatarioTelCtrl.text.trim();
     final telRem = _remitenteTelCtrl.text.trim();
     final telefono = telDest.isNotEmpty ? telDest : (telRem.isNotEmpty ? telRem : null);
@@ -245,6 +319,7 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
         cantidadBultos: bultos,
         precio: precio,
         estadoPago: estadoPago,
+        tipoDocumento: tipoDoc,
         telefono: telefono,
         onCompartir: () => _shareComprobante(packageId, codigo: codigo),
       ),
@@ -381,6 +456,63 @@ class _RegisterPackageScreenState extends State<RegisterPackageScreen> {
                   ],
                   onChanged: (v) => setState(() => _estadoPago = v!),
                 ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: _tipoDocumento,
+                  decoration: const InputDecoration(labelText: 'Tipo de comprobante', border: OutlineInputBorder()),
+                  items: const [
+                    DropdownMenuItem(value: 'TICKET_INTERNO', child: Text('Ticket Interno')),
+                    DropdownMenuItem(value: 'BOLETA', child: Text('Boleta de Venta')),
+                    DropdownMenuItem(value: 'FACTURA', child: Text('Factura')),
+                  ],
+                  onChanged: (v) => setState(() => _tipoDocumento = v!),
+                ),
+                const SizedBox(height: 12),
+                Builder(builder: (context) {
+                  final now = DateTime.now();
+                  final isRetroactiva = _fechaEmision.year != now.year ||
+                      _fechaEmision.month != now.month ||
+                      _fechaEmision.day != now.day;
+                  final fechaFormateada = DateFormat('dd/MM/yyyy').format(_fechaEmision);
+
+                  return InkWell(
+                    onTap: _seleccionarFechaEmision,
+                    borderRadius: BorderRadius.circular(4),
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Fecha de Emisión',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.calendar_today_rounded),
+                        suffixIcon: Icon(Icons.edit_calendar_rounded),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            isRetroactiva ? '$fechaFormateada (Retroactiva)' : '$fechaFormateada (Hoy)',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: isRetroactiva ? FontWeight.bold : FontWeight.normal,
+                              color: isRetroactiva ? Colors.blue.shade900 : Colors.black87,
+                            ),
+                          ),
+                          if (isRetroactiva)
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                setState(() => _fechaEmision = DateTime.now());
+                              },
+                              child: const Text('Restablecer a hoy', style: TextStyle(fontSize: 12)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
                 const SizedBox(height: 20),
                 if (_error != null) ...[
                   Text(_error!, style: const TextStyle(color: Colors.red)),
@@ -411,6 +543,7 @@ class _ResultadoEncomienda extends StatefulWidget {
     required this.cantidadBultos,
     required this.precio,
     required this.estadoPago,
+    required this.tipoDocumento,
     required this.telefono,
     required this.onCompartir,
   });
@@ -423,6 +556,7 @@ class _ResultadoEncomienda extends StatefulWidget {
   final int cantidadBultos;
   final double precio;
   final String estadoPago;
+  final String tipoDocumento;
   final String? telefono;
   final Future<void> Function() onCompartir;
 
@@ -501,20 +635,41 @@ class _ResultadoEncomiendaState extends State<_ResultadoEncomienda> {
                         'ENCOMIENDA ${widget.codigo}',
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: pagado ? Colors.green.shade100 : Colors.orange.shade100,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          pagado ? 'PAGADO' : 'POR COBRAR',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: pagado ? Colors.green.shade800 : Colors.orange.shade900,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.blueGrey.shade100,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              widget.tipoDocumento.replaceAll('_', ' '),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.blueGrey.shade800,
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: pagado ? Colors.green.shade100 : Colors.orange.shade100,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              pagado ? 'PAGADO' : 'POR COBRAR',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: pagado ? Colors.green.shade800 : Colors.orange.shade900,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
