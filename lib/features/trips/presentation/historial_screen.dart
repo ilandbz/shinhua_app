@@ -575,11 +575,19 @@ class _PackagesTabState extends State<_PackagesTab> {
   bool _loading = true;
   String? _error;
   List<Map<String, dynamic>> _packages = [];
+  String _searchQuery = '';
+  final _searchCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -638,6 +646,29 @@ class _PackagesTabState extends State<_PackagesTab> {
     }
   }
 
+  Future<void> _compartirPdf(Map<String, dynamic> pkg) async {
+    final id = (pkg['id'] as num?)?.toInt();
+    if (id == null) return;
+    try {
+      final bytes = await _repo.downloadPdf(id);
+      final tempDir = await getTemporaryDirectory();
+      final numComp = (pkg['numero_completo'] ?? pkg['codigo_guia'] ?? id)
+          .toString()
+          .replaceAll(RegExp(r'[^a-zA-Z0-9\-_]'), '_');
+      final file = File('${tempDir.path}/encomienda_$numComp.pdf');
+      await file.writeAsBytes(bytes, flush: true);
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text: 'Comprobante de encomienda $numComp',
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No se pudo descargar el PDF de la encomienda.')),
+      );
+    }
+  }
+
   Future<void> _anular(Map<String, dynamic> pkg) async {
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -674,13 +705,56 @@ class _PackagesTabState extends State<_PackagesTab> {
     }
     if (_packages.isEmpty) return const Center(child: Text('Sin encomiendas registradas.'));
 
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView.builder(
-        padding: const EdgeInsets.all(12),
-        itemCount: _packages.length,
-        itemBuilder: (context, index) {
-          final p = _packages[index];
+    final q = _searchQuery.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _packages
+        : _packages.where((p) {
+            final hay = [
+              p['numero_completo'],
+              p['codigo_guia'],
+              p['descripcion'],
+              p['remitente_nombre'],
+              p['destinatario_nombre'],
+              p['remitente_documento'],
+              p['destinatario_documento'],
+            ].whereType<Object>().map((e) => e.toString().toLowerCase()).join(' ');
+            return hay.contains(q);
+          }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: TextField(
+            controller: _searchCtrl,
+            decoration: InputDecoration(
+              hintText: 'Buscar por guía, boleta, remitente o destinatario...',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                    )
+                  : null,
+              isDense: true,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onChanged: (v) => setState(() => _searchQuery = v),
+          ),
+        ),
+        Expanded(
+          child: filtered.isEmpty
+              ? const Center(child: Text('No se encontraron encomiendas.'))
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: filtered.length,
+                    itemBuilder: (context, index) {
+                      final p = filtered[index];
           final estado = p['estado']?.toString() ?? 'en_transito';
           final (Color color, String label) = switch (estado) {
             'entregado' => (Colors.green, 'Entregado'),
@@ -712,6 +786,12 @@ class _PackagesTabState extends State<_PackagesTab> {
                         fontWeight: FontWeight.bold,
                         decoration: estado == 'anulado' ? TextDecoration.lineThrough : null,
                       ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.picture_as_pdf_outlined, size: 20),
+                      tooltip: 'Compartir comprobante PDF',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _compartirPdf(p),
                     ),
                   ]),
                   const SizedBox(height: 8),
@@ -748,6 +828,9 @@ class _PackagesTabState extends State<_PackagesTab> {
           );
         },
       ),
+    ),
+        ),
+      ],
     );
   }
 }
